@@ -24,7 +24,7 @@ try:
 except ImportError:
     REPORTLAB_AVAILABLE=False
 
-APP_VERSION = "3.1.3"
+APP_VERSION = "3.1.4"
 UPDATE_VERSION_URLS = (
     "https://raw.githubusercontent.com/therepro21/MiniGeigerCounter/main/VERSION",
     "https://api.github.com/repos/therepro21/MiniGeigerCounter/tags?per_page=20",
@@ -107,7 +107,7 @@ class Monitor:
         if self.gpio_input:
             self.gpio_input.close(); self.gpio_input=None
     def restart_input(self):
-        self.stop_input(); c=self.cfg
+        self.stop_input(); self.sample_rate=0; c=self.cfg
         if c['counter_type'].endswith('_gpio'): return self.restart_gpio()
         return self.restart_audio()
     def restart_audio(self):
@@ -124,6 +124,7 @@ class Monitor:
                 try:
                     self.stream=sd.InputStream(device=int(dev), channels=1, samplerate=rate, callback=self.callback, dtype='float32'); self.stream.start(); self.sample_rate=rate; return
                 except Exception as e:
+                    if self.stream is not None: self.stream.close()
                     errors.append(str(e)); self.stream=None
             raise RuntimeError('; '.join(errors))
         except Exception as e: self.device_name=f"Audiofehler: {e}"

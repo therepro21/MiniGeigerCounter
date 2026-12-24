@@ -1,4 +1,4 @@
-# MiniGeigerCounter v3.1.3
+# MiniGeigerCounter v3.1.4
 
 [Deutsch](README.md) | [English](README.en.md)
 
@@ -7,6 +7,10 @@ MiniGeigerCounter is a local, resource-conscious Raspberry Pi service for Geiger
 ![MiniGeigerCounter dashboard – example without a connected Geiger counter](docs/images/dashboard-no-geiger-device.png)
 
 > Example dashboard without a connected Geiger counter. Shown measurement values are preview data only.
+
+## Build checks
+
+Each installation resolves fresh compatible Python packages in a separate environment. Check installed.txt in the active build. Existing OS drivers are retained. pip check, pip-audit and tests run before switching. Findings without fixes produce warnings. After switching, API, configured input and tests are checked. On failure the installer restores the previous service unit if available. This does not restore data or system packages.
 
 ## Installation
 

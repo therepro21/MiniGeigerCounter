@@ -1,4 +1,4 @@
-# MiniGeigerCounter v3.1.3
+# MiniGeigerCounter v3.1.4
 
 [Deutsch](README.md) | [English](README.en.md)
 
@@ -17,6 +17,10 @@ Unterstützte Zählerprofile:
 | DFRobot Gravity Geiger Counter V1 / SEN0463 | digitaler D-Ausgang über GPIO | 153,8 CPM/(µSv/h) laut Hersteller |
 
 > Sicherheit: Am Zählrohr und auf den Platinen liegt Hochspannung an. Nur die ausdrücklich beschriebenen Niederspannungs-Pins berühren. Ein Raspberry-Pi-GPIO ist **ausschließlich 3,3 V tolerant**. Niemals ein 5-V-Ausgang direkt mit GPIO verbinden.
+
+## Build-Prüfung
+
+Jede Installation ermittelt aktuelle kompatible Python-Pakete in einer eigenen Umgebung. Die Versionen stehen in installed.txt im aktiven Build. Vorhandene Systemtreiber bleiben erhalten. Vor dem Wechsel laufen pip check, pip-audit und Tests. Befunde ohne verfügbare Korrektur ergeben Warnungen. Nach dem Wechsel prüft der Installer API und konfigurierten Eingang und wiederholt die Tests. Bei Fehlern stellt er die vorherige Dienstdatei wieder her, sofern vorhanden. Daten und Systempakete werden nicht zurückgesetzt.
 
 ## Installation
 
