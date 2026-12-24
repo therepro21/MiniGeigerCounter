@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """MiniGeigerCounter - audio pulse acquisition, web UI and MQTT."""
-import asyncio, io, json, os, sqlite3, threading, time, subprocess, urllib.request
+import asyncio, io, json, os, sqlite3, threading, time, secrets, logging, urllib.request
 from collections import deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager, closing
 from pathlib import Path
 import numpy as np
 import sounddevice as sd
@@ -24,27 +24,35 @@ try:
 except ImportError:
     REPORTLAB_AVAILABLE=False
 
-APP_VERSION = "3.1.2"
+APP_VERSION = "3.1.3"
 UPDATE_VERSION_URLS = (
     "https://raw.githubusercontent.com/therepro21/MiniGeigerCounter/main/VERSION",
     "https://api.github.com/repos/therepro21/MiniGeigerCounter/tags?per_page=20",
 )
 DATA = Path(os.environ.get("MINIGEIGER_DATA", Path(__file__).parent / "data")); DATA.mkdir(parents=True, exist_ok=True)
 CONFIG_FILE, DB_FILE = DATA / "config.json", DATA / "history.sqlite3"
-DEFAULT = {"counter_type":"sgp001_audio","audio_device":None,"sample_rate":44100,"gpio_pin":17,"gpio_active_low":True,"threshold":.0071,"holdoff_ms":80,"counts_per_usvh":8014.285714,"cps_per_usvh":133.571429,"click_sound_enabled":True,"history_retention_days":0,"mqtt_enabled":False,"mqtt_host":"192.168.0.31","mqtt_port":1883,"mqtt_username":"minigeigercounter","mqtt_password":"","mqtt_topic":"minigeiger","mqtt_discovery_prefix":"homeassistant","home_assistant_discovery":True,"update_token":"","web_port":8734}
+DEFAULT = {"counter_type":"sgp001_audio","audio_device":None,"sample_rate":44100,"gpio_pin":17,"gpio_active_low":True,"threshold":.0071,"holdoff_ms":80,"counts_per_usvh":8014.285714,"cps_per_usvh":133.571429,"click_sound_enabled":True,"history_retention_days":0,"mqtt_enabled":False,"mqtt_host":"192.168.0.31","mqtt_port":1883,"mqtt_username":"minigeigercounter","mqtt_password":"","mqtt_topic":"minigeiger","mqtt_discovery_prefix":"homeassistant","home_assistant_discovery":True,"web_port":8734}
 RATE_PERIODS = (("1min", 60), ("5min", 300), ("15min", 900), ("1h", 3600), ("4h", 14400), ("12h", 43200), ("24h", 86400))
 def config():
     if not CONFIG_FILE.exists(): CONFIG_FILE.write_text(json.dumps(DEFAULT, indent=2))
     stored=json.loads(CONFIG_FILE.read_text())
+    stored.pop('update_token',None)
     # Migrate the former placeholder calibration to the supplied reference.
     if stored.get('counts_per_usvh') == 11.26:
         stored['counts_per_usvh']=DEFAULT['counts_per_usvh']; stored['cps_per_usvh']=DEFAULT['cps_per_usvh']; CONFIG_FILE.write_text(json.dumps({**DEFAULT,**stored}, indent=2))
     if '_click_default_v2' not in stored:
         stored['click_sound_enabled']=True; stored['_click_default_v2']=True; CONFIG_FILE.write_text(json.dumps({**DEFAULT,**stored}, indent=2))
     return {**DEFAULT, **stored}
-def save_config(c): CONFIG_FILE.write_text(json.dumps({**DEFAULT,**c}, indent=2))
+def save_config(c):
+    tmp=CONFIG_FILE.with_suffix('.tmp')
+    tmp.write_text(json.dumps({**DEFAULT,**c}, indent=2))
+    tmp.chmod(0o600)
+    tmp.replace(CONFIG_FILE)
+@contextmanager
 def db():
-    con=sqlite3.connect(DB_FILE); con.execute("CREATE TABLE IF NOT EXISTS samples (ts INTEGER PRIMARY KEY, cpm REAL, usvh REAL, total INTEGER)"); return con
+    with closing(sqlite3.connect(DB_FILE)) as con, con:
+        con.execute("CREATE TABLE IF NOT EXISTS samples (ts INTEGER PRIMARY KEY, cpm REAL, usvh REAL, total INTEGER)")
+        yield con
 
 class Monitor:
     def __init__(self):
@@ -67,7 +75,10 @@ class Monitor:
         with self.lock:
             if not self.config_dirty: return
             pending=dict(self.cfg); self.config_dirty=False
-        save_config(pending)
+        try: save_config(pending)
+        except OSError:
+            self.config_dirty=True
+            logging.exception("Konfiguration konnte nicht gespeichert werden")
     def _register_pulse(self, now, c):
         if (now-self.last_pulse)*1000<float(c['holdoff_ms']): return
         self.last_pulse=now; self.pulses.append(now); self.total+=1; second=int(now)
@@ -133,17 +144,18 @@ class Monitor:
             if second!=self.last_rate_state:
                 elapsed=now-self.started_at
                 for key,seconds in RATE_PERIODS:
-                    bucket=self.period_buckets[key]; cutoff=second-seconds
+                    bucket=self.period_buckets[key]; cutoff=second-seconds+1
                     while bucket and bucket[0][0]<cutoff: self.period_counts[key]-=bucket.popleft()[1]
                     baseline=self.history_baselines.get(key)
                     if elapsed<seconds and baseline:
                         self.rates_cache[key]=max(0,self.total-baseline[1])/max((now-baseline[0])/60,1/60)
                     else:
-                        self.rates_cache[key]=self.period_counts[key]/(min(elapsed,seconds)/60)
+                        self.rates_cache[key]=self.period_counts[key]/(max(1,min(elapsed,seconds))/60)
                 self.last_rate_state=second
             rates=self.rates_cache; m=rates['1min']; smooth=rates['5min']
             # Deliberately un-smoothed: pulses detected during the rolling last second.
-            current_cps=sum(p >= now-1 for p in self.pulses)
+            while self.pulses and self.pulses[0]<=now-1: self.pulses.popleft()
+            current_cps=len(self.pulses)
             if now-self.last_level_state>=1:
                 level_ranges={}
                 for label,seconds in (("5s",5),("30s",30),("1min",60),("5min",300)):
@@ -178,7 +190,13 @@ class Monitor:
                     self.mqtt.publish(f'{discovery_prefix}/sensor/minigeigercounter_{key}/config',json.dumps(payload),retain=True)
                 status={"name":"Verbindung","default_entity_id":"binary_sensor.minigeigercounter_verbindung","state_topic":f'{base}/status',"payload_on":"online","payload_off":"offline","device_class":"connectivity","unique_id":"minigeigercounter_status","device":{"identifiers":["minigeigercounter"],"name":"MiniGeigerCounter","manufacturer":"therepro21","model":"MiniGeigerCounter"}}
                 self.mqtt.publish(f'{discovery_prefix}/binary_sensor/minigeigercounter_status/config',json.dumps(status),retain=True)
-        except Exception: pass
+        except Exception: logging.exception("MQTT")
+    def disconnect(self,base):
+        client,self.mqtt=self.mqtt,None
+        if client:
+            client.publish(base.rstrip('/')+'/status','offline',retain=True)
+            client.disconnect()
+            client.loop_stop()
 
 monitor=Monitor()
 async def worker():
@@ -187,19 +205,24 @@ async def worker():
         s=monitor.state()
         if time.time()-last_publish>=2: monitor.publish(s); last_publish=time.time()
         for ws in monitor.ws[:]:
-            try: await ws.send_json(s)
-            except Exception: monitor.ws.remove(ws)
+            try: await asyncio.wait_for(ws.send_json(s),.25)
+            except Exception:
+                if ws in monitor.ws: monitor.ws.remove(ws)
         if time.time()-last_store>=60:
             monitor.flush_config()
-            with db() as c:
-                c.execute('INSERT OR REPLACE INTO samples VALUES(?,?,?,?)',(int(time.time()),s['smooth_cpm'],s['smooth_cpm']/float(monitor.cfg['counts_per_usvh']),s['total_count']))
-                retention=int(monitor.cfg.get('history_retention_days',0) or 0)
-                if retention>0: c.execute('DELETE FROM samples WHERE ts<?',(int(time.time()-retention*86400),))
-            last_store=time.time()
+            try:
+                with db() as c:
+                    c.execute('INSERT OR REPLACE INTO samples VALUES(?,?,?,?)',(int(time.time()),s['smooth_cpm'],s['smooth_cpm']/float(monitor.cfg['counts_per_usvh']),s['total_count']))
+                    retention=int(monitor.cfg.get('history_retention_days',0) or 0)
+                    if retention>0: c.execute('DELETE FROM samples WHERE ts<?',(int(time.time()-retention*86400),))
+                last_store=time.time()
+            except sqlite3.Error:
+                logging.exception("Verlauf konnte nicht gespeichert werden")
+                last_store=time.time()-50
         await asyncio.sleep(.1)
 @asynccontextmanager
 async def lifespan(app):
-    monitor.restart_input(); task=asyncio.create_task(worker()); yield; task.cancel(); monitor.flush_config(); monitor.stop_input()
+    monitor.restart_input(); task=asyncio.create_task(worker()); yield; task.cancel(); monitor.flush_config(); monitor.stop_input(); monitor.disconnect(monitor.cfg['mqtt_topic'])
 app=FastAPI(title='MiniGeigerCounter',version=APP_VERSION,lifespan=lifespan)
 app.mount('/static',StaticFiles(directory=Path(__file__).parent/'static'),name='static')
 @app.get('/')
@@ -215,16 +238,29 @@ async def get_config():
         result=dict(monitor.cfg)
         result['mqtt_password']=''
         result['mqtt_has_password']=bool(monitor.cfg.get('mqtt_password'))
-        result['update_token']=''
-        result['update_has_token']=bool(monitor.cfg.get('update_token'))
         return result
 @app.put('/api/config')
 async def put_config(update:dict):
     if update.get('mqtt_password') in (None, ''): update.pop('mqtt_password', None)
-    if update.get('update_token') in (None, ''): update.pop('update_token', None)
     allowed=set(DEFAULT)
     with monitor.lock: old=dict(monitor.cfg)
     c={**old,**{k:v for k,v in update.items() if k in allowed}}
+    for k in allowed:
+        if k=='audio_device' and c[k] is None: continue
+        kind=int if k=='audio_device' else type(DEFAULT[k])
+        if kind is float and type(c[k]) in (float,int) and 0<c[k]<=1e12: continue
+        if type(c[k]) is not kind or kind is float or (kind is int and not 0<=c[k]<=2147483647):
+            raise HTTPException(422,'Ungültiger Wert für '+k)
+    if c['counts_per_usvh']<1e-9 or c['cps_per_usvh']<1e-11: raise HTTPException(422,'Kalibrierung zu klein')
+    if not (1<=c['mqtt_port']<=65535 and 1<=c['web_port']<=65535 and c['gpio_pin']<=27 and c['sample_rate']>0):
+        raise HTTPException(422,'Ungültiger Port, GPIO oder Abtastrate')
+    if c['mqtt_enabled']:
+        for k in ('mqtt_topic','mqtt_discovery_prefix'):
+            c[k]=c[k].strip().strip('/')
+            if not c[k] or any(x in c[k] for x in ('#','+','\0')): raise HTTPException(422,'Ungültiges MQTT-Topic')
+        if not c['mqtt_host'].strip(): raise HTTPException(422,'Broker fehlt')
+    if any(c[k]!=old[k] for k in ('mqtt_host','mqtt_port','mqtt_username')) and 'mqtt_password' not in update:
+        c['mqtt_password']=''
     if 'counts_per_usvh' in update: c['cps_per_usvh']=float(c['counts_per_usvh'])/60
     elif 'cps_per_usvh' in update: c['counts_per_usvh']=float(c['cps_per_usvh'])*60
     if 'threshold' in update:
@@ -232,8 +268,7 @@ async def put_config(update:dict):
         except (TypeError, ValueError): raise HTTPException(422, 'Ungültige Impulsschwelle')
         if not 0 < c['threshold'] <= .01: raise HTTPException(422, 'Die Impulsschwelle muss zwischen 0 und 0,01 liegen')
     monitor.apply_config(c)
-    if c.get('update_token') and len(c['update_token']) < 16: raise HTTPException(422, 'Der Update-Code muss mindestens 16 Zeichen haben')
-    if any(old[k] != c[k] for k in ('mqtt_enabled','mqtt_host','mqtt_port','mqtt_username','mqtt_password','mqtt_topic','mqtt_discovery_prefix','home_assistant_discovery')): monitor.mqtt=None
+    if any(old[k] != c[k] for k in ('mqtt_enabled','mqtt_host','mqtt_port','mqtt_username','mqtt_password','mqtt_topic','mqtt_discovery_prefix','home_assistant_discovery')): monitor.disconnect(old['mqtt_topic'])
     if any(old[k] != c[k] for k in ('counter_type','audio_device','sample_rate','gpio_pin','gpio_active_low')): monitor.restart_input()
     return {"ok":True}
 def _version_key(value):
@@ -245,7 +280,7 @@ def _latest_version_from_github():
         try:
             request=urllib.request.Request(url, headers={"User-Agent":"MiniGeigerCounter-update-check/3.1"})
             with urllib.request.urlopen(request, timeout=8) as response:
-                body=response.read(4096).decode('utf-8').strip()
+                body=response.read(65536).decode('utf-8').strip()
             if url.endswith('/VERSION'):
                 version=body
             else:
@@ -260,30 +295,26 @@ def _latest_version_from_github():
 @app.get('/api/update/check')
 async def update_check():
     try:
-        latest=_latest_version_from_github()
+        latest=await asyncio.to_thread(_latest_version_from_github)
         return {"current":APP_VERSION,"latest":latest,"available":_version_key(latest)>_version_key(APP_VERSION)}
     except Exception as exc:
         raise HTTPException(503, f'GitHub nicht erreichbar: {exc}')
 @app.post('/api/update/install')
 async def update_install(payload:dict):
-    token=str(payload.get('token',''))
-    with monitor.lock: configured=str(monitor.cfg.get('update_token',''))
-    if not configured: raise HTTPException(409, 'Bitte zuerst einen Update-Code in den Einstellungen speichern.')
-    if token != configured: raise HTTPException(403, 'Update-Code ist nicht korrekt.')
-    updater=Path('/usr/local/sbin/minigeiger-update')
-    if not updater.exists(): raise HTTPException(409, 'Aktualisierer fehlt. Bitte den Installer einmal manuell ausführen.')
-    try:
-        subprocess.Popen(['sudo','-n',str(updater)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    except Exception as exc:
-        raise HTTPException(500, f'Update konnte nicht gestartet werden: {exc}')
-    return {"ok":True,"message":"Update gestartet. Der Dienst wird nach der Installation automatisch neu gestartet."}
+    try: configured=Path('/etc/minigeiger/update-code').read_text().strip()
+    except OSError: raise HTTPException(409,'Installer erneut ausführen')
+    if len(configured)<16 or not secrets.compare_digest(str(payload.get('token','')).encode(),configured.encode()):
+        raise HTTPException(403,'Falscher Update-Code')
+    try: (DATA/'update.request').touch(exist_ok=False)
+    except FileExistsError: raise HTTPException(409,'Update läuft bereits')
+    return {"ok":True,"message":"Update angefordert. Nach dem Neustart Seite neu laden und Version prüfen."}
 @app.get('/api/history')
-async def history(hours:int=24):
+def history(hours:int=24):
     hours=max(1,min(hours,24*90)); since=int(time.time()-hours*3600); bucket=60 if hours<=24 else 300 if hours<=24*7 else 900
     with db() as c: rows=c.execute('SELECT (ts / ?) * ? AS bucket, AVG(usvh) FROM samples WHERE ts>=? GROUP BY bucket ORDER BY bucket',(bucket,bucket,since)).fetchall()
     return [{"ts":r[0],"usvh":r[1]} for r in rows]
 @app.get('/api/export.pdf')
-async def export_pdf(hours:int=24):
+def export_pdf(hours:int=24):
     if not REPORTLAB_AVAILABLE: raise HTTPException(503, 'PDF export requires reportlab; run the installer again')
     hours=max(1,min(hours,24*3650)); since=int(time.time()-hours*3600)
     with db() as c: rows=c.execute('SELECT ts,cpm,usvh,total FROM samples WHERE ts>=? ORDER BY ts',(since,)).fetchall()
@@ -310,14 +341,21 @@ async def export_pdf(hours:int=24):
     page.setStrokeColor(colors.HexColor('#d8e4ec')); page.line(36,42,width-36,42); page.setFillColor(colors.HexColor('#526f82')); page.setFont('Helvetica',8); page.drawString(36,28,f'Copyright by Michael P. Thiess - MiniGeigerCounter v{APP_VERSION}'); page.drawRightString(width-36,28,'github.com/therepro21/MiniGeigerCounter')
     page.save(); return Response(content=out.getvalue(),media_type='application/pdf',headers={'Content-Disposition':f'attachment; filename="MiniGeigerCounter_{hours}h.pdf"'})
 @app.delete('/api/history')
-async def delete_history(hours:int=0):
+async def delete_history(hours:int):
     """Delete recorded aggregates from the last N hours; 0 clears all history."""
     if hours<0: raise HTTPException(422, 'hours must not be negative')
     with db() as c:
         if hours==0: c.execute('DELETE FROM samples')
         else: c.execute('DELETE FROM samples WHERE ts>=?',(int(time.time()-hours*3600),))
         c.commit()
-        c.execute('VACUUM')
+    with monitor.lock:
+        monitor.started_at=time.time()
+        monitor.pulses.clear()
+        monitor.history_baselines.clear()
+        monitor.last_rate_state=0
+        for key,_ in RATE_PERIODS:
+            monitor.period_buckets[key].clear()
+            monitor.period_counts[key]=0
     return {"ok":True,"database_bytes":DB_FILE.stat().st_size if DB_FILE.exists() else 0}
 @app.websocket('/ws')
 async def websocket(ws:WebSocket):

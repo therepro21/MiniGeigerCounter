@@ -1,0 +1,5 @@
+[Path]
+PathExists=/var/lib/minigeiger/update.request
+
+[Install]
+WantedBy=multi-user.target

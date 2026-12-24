@@ -1,4 +1,4 @@
-# MiniGeigerCounter v3.1.2
+# MiniGeigerCounter v3.1.3
 
 [Deutsch](README.md) | [English](README.en.md)
 
@@ -76,11 +76,9 @@ All values and connection state are retained. With discovery enabled, dose, CPM,
 
 ## Updates from the web interface
 
-Under **Einstellungen → Programm-Update**, **Update prüfen** checks the published GitHub version. **Update installieren** requires a personal update code (at least 16 characters), configured and saved in the settings first. The code is not shown again after saving.
+Run `sudo cat /etc/minigeiger/update-code` to retrieve the new installer-generated code for **Einstellungen → Programm-Update**. Use only on trusted networks. HTTP is unencrypted and the dashboard has no login. Re-enter the MQTT password when changing broker address, port or username.
 
-The updater only performs a fast-forward pull in the repository used during installation, runs the installer and restarts the service. It will not overwrite local uncommitted changes. Failure details are written to `/var/log/minigeiger-update.log`.
-
-After upgrading to v3.1, run the installer once manually to install the protected updater:
+A separate system service installs main from a temporary clone of the official repository. Check `sudo journalctl -u minigeiger-update -n 60` for details. Install manually once
 
 ```bash
 cd ~/MiniGeigerCounter

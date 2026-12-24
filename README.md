@@ -1,4 +1,4 @@
-# MiniGeigerCounter v3.1.2
+# MiniGeigerCounter v3.1.3
 
 [Deutsch](README.md) | [English](README.en.md)
 
@@ -187,11 +187,9 @@ MQTT und automatische Home-Assistant-Discovery werden in Einstellungen aktiviert
 
 ## Update über das Webinterface
 
-In **Einstellungen → Programm-Update** prüft **Update prüfen** die veröffentlichte Version auf GitHub. Für **Update installieren** wird ein persönlicher Update-Code benötigt. Er wird beim normalen Speichern der Einstellungen erstmals gesetzt (mindestens 16 Zeichen) und danach aus Sicherheitsgründen nicht mehr angezeigt.
+Der Installer erzeugt einen neuen Update-Code. Mit `sudo cat /etc/minigeiger/update-code` anzeigen und unter **Einstellungen → Programm-Update** eingeben. Nur im vertrauenswürdigen Netz betreiben. Das Dashboard hat keine Anmeldung und HTTP ist unverschlüsselt. Bei geänderten Broker-Zugangsdaten oder Adresse das MQTT-Passwort erneut eingeben.
 
-Das Update führt ausschließlich einen Fast-Forward-Pull aus dem beim Installer verwendeten Git-Repository aus und startet anschließend den Dienst neu. Lokale, nicht committete Änderungen im Repository werden nicht überschrieben; dann wird das Update abgebrochen und in `/var/log/minigeiger-update.log` dokumentiert.
-
-Nach dem Upgrade auf v3.1 muss der Installer einmalig manuell ausgeführt werden, damit der geschützte Aktualisierer installiert wird:
+Der separate Systemdienst lädt main aus dem offiziellen GitHub-Repository in ein temporäres Verzeichnis. Die lokale Arbeitskopie bleibt unverändert. Protokoll mit `sudo journalctl -u minigeiger-update -n 60` prüfen. Einmalig manuell installieren
 
 ```bash
 cd ~/MiniGeigerCounter

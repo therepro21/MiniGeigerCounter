@@ -1,15 +1,11 @@
-#!/usr/bin/env bash
-# Root-owned updater installed by install.sh. It accepts no arguments.
+#!/bin/bash
 set -euo pipefail
-LOG=/var/log/minigeiger-update.log
-exec >>"$LOG" 2>&1
-echo "[$(date -Is)] MiniGeigerCounter update started"
-source /etc/minigeiger/updater.conf
-[[ -d "$REPO_DIR/.git" ]] || { echo "Repository not found: $REPO_DIR"; exit 1; }
-# Never overwrite experimental local modifications made by the operator.
-git -C "$REPO_DIR" diff --quiet
-git -C "$REPO_DIR" diff --cached --quiet
-git -C "$REPO_DIR" fetch origin "$BRANCH"
-git -C "$REPO_DIR" pull --ff-only origin "$BRANCH"
-bash "$REPO_DIR/install.sh"
-echo "[$(date -Is)] MiniGeigerCounter update complete"
+trap 'unlink /var/lib/minigeiger/update.request || true' EXIT
+work=$(mktemp -d /var/tmp/minigeiger.XXXXXXXX)
+trap 'unlink /var/lib/minigeiger/update.request || true; rm -r -- "$work"' EXIT
+export GIT_TERMINAL_PROMPT=0
+git clone --depth 1 --branch main https://github.com/therepro21/MiniGeigerCounter.git "$work/src"
+cd "$work/src"
+python3 -m py_compile app.py
+bash -n install.sh
+bash install.sh

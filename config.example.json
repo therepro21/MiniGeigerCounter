@@ -18,6 +18,5 @@
   "mqtt_topic": "minigeiger",
   "mqtt_discovery_prefix": "homeassistant",
   "home_assistant_discovery": true,
-  "update_token": "",
   "web_port": 8734
 }

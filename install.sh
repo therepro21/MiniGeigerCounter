@@ -27,21 +27,23 @@ cp -r static "$APP_DIR/"
 python3 -m venv --system-site-packages "$APP_DIR/.venv"
 sed -i 's/^include-system-site-packages = false/include-system-site-packages = true/' "$APP_DIR/.venv/pyvenv.cfg"
 "$APP_DIR/.venv/bin/pip" install --upgrade pip wheel
-"$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/requirements.txt"
+"$APP_DIR/.venv/bin/pip" install --upgrade -r "$APP_DIR/requirements.txt"
 chown -R root:root "$APP_DIR"
 chmod -R a+rX "$APP_DIR"
 getent group gpio >/dev/null || groupadd --system gpio
 usermod -aG audio,gpio "$SERVICE_USER"
-# Manual web updates are deliberately opt-in. The dashboard validates the
-# user-selected update code; this narrowly scoped sudo rule can only run the
-# root-owned updater below and cannot execute arbitrary commands.
-SOURCE_DIR="$(pwd -P)"
 install -d -m 755 /etc/minigeiger
-printf 'REPO_DIR=%q\nBRANCH=main\n' "$SOURCE_DIR" > /etc/minigeiger/updater.conf
+if [[ ! -s /etc/minigeiger/update-code ]]; then
+  (umask 077; python3 -c 'import secrets; print(secrets.token_hex(16))' > /etc/minigeiger/update-code)
+fi
+chown root:minigeiger /etc/minigeiger/update-code
+chmod 640 /etc/minigeiger/update-code
+chmod 600 "$DATA_DIR/config.json"
 install -m 755 minigeiger-update /usr/local/sbin/minigeiger-update
-printf '%s\n' 'minigeiger ALL=(root) NOPASSWD: /usr/local/sbin/minigeiger-update' > /etc/sudoers.d/minigeiger-update
-chmod 440 /etc/sudoers.d/minigeiger-update
-visudo -cf /etc/sudoers.d/minigeiger-update
+install -m 644 minigeiger-update.service minigeiger-update.path /etc/systemd/system/
+if grep -qxF 'minigeiger ALL=(root) NOPASSWD: /usr/local/sbin/minigeiger-update' /etc/sudoers.d/minigeiger-update 2>/dev/null; then
+  unlink /etc/sudoers.d/minigeiger-update
+fi
 # A former manual `systemctl mask minigeiger` leaves a /dev/null symlink at
 # this path. Remove that mask before installing the actual unit file.
 systemctl unmask minigeiger.service || true
@@ -49,6 +51,7 @@ install -m 644 minigeiger.service /etc/systemd/system/minigeiger.service
 systemctl daemon-reload
 # `enable --now` does not restart an already active service. A real restart is
 # required after every installation so the running Python process loads app.py.
+systemctl enable --now minigeiger-update.path
 systemctl enable minigeiger.service
 systemctl restart minigeiger.service
 echo "Fertig. Dashboard: http://$(hostname -I | awk '{print $1}'):8734"
